@@ -1,209 +1,99 @@
 #include <stdint.h>
 
-static volatile uint16_t* const REG_DISPCNT = reinterpret_cast<volatile uint16_t*>(0x04000000);
-static volatile uint16_t* const REG_VCOUNT  = reinterpret_cast<volatile uint16_t*>(0x04000006);
-static volatile uint16_t* const REG_KEYINPUT = reinterpret_cast<volatile uint16_t*>(0x04000130);
+static volatile uint16_t* const DISPCNT = reinterpret_cast<volatile uint16_t*>(0x04000000);
+static volatile uint16_t* const VCOUNT = reinterpret_cast<volatile uint16_t*>(0x04000006);
+static volatile uint16_t* const KEYINPUT = reinterpret_cast<volatile uint16_t*>(0x04000130);
 static volatile uint16_t* const VRAM = reinterpret_cast<volatile uint16_t*>(0x06000000);
-
-static constexpr int SCREEN_W = 240;
-static constexpr int SCREEN_H = 160;
-static constexpr uint16_t MODE3_BG2 = 0x0403;
-
-static constexpr uint16_t KEY_A = 1 << 0;
-static constexpr uint16_t KEY_B = 1 << 1;
-static constexpr uint16_t KEY_START = 1 << 3;
-static constexpr uint16_t KEY_RIGHT = 1 << 4;
-static constexpr uint16_t KEY_LEFT = 1 << 5;
-static constexpr uint16_t KEY_UP = 1 << 6;
-static constexpr uint16_t KEY_DOWN = 1 << 7;
-
-static constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b)
-{
-    return static_cast<uint16_t>((r & 31) | ((g & 31) << 5) | ((b & 31) << 10));
+static constexpr int W=240, H=160;
+static constexpr uint16_t MODE3=0x0403;
+static constexpr uint16_t A=1, B=2, SELECT=4, START=8, RIGHT=16, LEFT=32, UP=64, DOWN=128, R=256, L=512;
+static constexpr uint16_t C(uint8_t r,uint8_t g,uint8_t b){return (r&31)|((g&31)<<5)|((b&31)<<10);}
+static inline uint16_t keys(){return static_cast<uint16_t>(~(*KEYINPUT))&0x03ff;}
+static void wait_vblank(){while(*VCOUNT>=160){} while(*VCOUNT<160){}}
+static void clear(uint16_t c){for(int i=0;i<W*H;i++) VRAM[i]=c;}
+static void pixel(int x,int y,uint16_t c){if(x>=0&&x<W&&y>=0&&y<H) VRAM[y*W+x]=c;}
+static void rect(int x,int y,int w,int h,uint16_t c){
+ if(x<0){w+=x;x=0;} if(y<0){h+=y;y=0;} if(x+w>W)w=W-x; if(y+h>H)h=H-y;
+ if(w<=0||h<=0)return; for(int j=0;j<h;j++){volatile uint16_t* p=VRAM+(y+j)*W+x;for(int i=0;i<w;i++)p[i]=c;}
 }
+static const uint8_t font[38][5]={
+ {0x7e,0x11,0x11,0x11,0x7e},{0x7f,0x49,0x49,0x49,0x36},{0x3e,0x41,0x41,0x41,0x22},{0x7f,0x41,0x41,0x22,0x1c},{0x7f,0x49,0x49,0x49,0x41},{0x7f,0x09,0x09,0x09,0x01},{0x3e,0x41,0x49,0x49,0x7a},{0x7f,0x08,0x08,0x08,0x7f},{0x00,0x41,0x7f,0x41,0x00},{0x20,0x40,0x41,0x3f,0x01},{0x7f,0x08,0x14,0x22,0x41},{0x7f,0x40,0x40,0x40,0x40},{0x7f,0x02,0x0c,0x02,0x7f},{0x7f,0x04,0x08,0x10,0x7f},{0x3e,0x41,0x41,0x41,0x3e},{0x7f,0x09,0x09,0x09,0x06},{0x3e,0x41,0x51,0x21,0x5e},{0x7f,0x09,0x19,0x29,0x46},{0x46,0x49,0x49,0x49,0x31},{0x01,0x01,0x7f,0x01,0x01},{0x3f,0x40,0x40,0x40,0x3f},{0x1f,0x20,0x40,0x20,0x1f},{0x3f,0x40,0x38,0x40,0x3f},{0x63,0x14,0x08,0x14,0x63},{0x07,0x08,0x70,0x08,0x07},{0x61,0x51,0x49,0x45,0x43},
+ {0x3e,0x51,0x49,0x45,0x3e},{0x00,0x42,0x7f,0x40,0x00},{0x62,0x51,0x49,0x49,0x46},{0x22,0x49,0x49,0x49,0x36},{0x18,0x14,0x12,0x7f,0x10},{0x2f,0x49,0x49,0x49,0x31},{0x3e,0x49,0x49,0x49,0x32},{0x01,0x71,0x09,0x05,0x03},{0x36,0x49,0x49,0x49,0x36},{0x26,0x49,0x49,0x49,0x3e},{0x00,0x00,0x00,0x00,0x00},{0x00,0x06,0x09,0x09,0x06}
+};
+static int glyph(char c){if(c>='A'&&c<='Z')return c-'A';if(c>='0'&&c<='9')return 26+c-'0';if(c=='.')return 36;if(c==':')return 37;return 36;}
+static void text(int x,int y,const char* s,uint16_t color,int scale=1){while(*s){if(*s==' '){x+=4*scale;s++;continue;}int g=glyph(*s++);for(int col=0;col<5;col++)for(int row=0;row<7;row++)if(font[g][col]&(1<<row))rect(x+col*scale,y+row*scale,scale,scale,color);x+=6*scale;}}
+static int dist2(int x1,int y1,int x2,int y2){int dx=x1-x2,dy=y1-y2;return dx*dx+dy*dy;}
+static int clampi(int v,int lo,int hi){return v<lo?lo:(v>hi?hi:v);}
 
-static inline uint16_t keys()
-{
-    return static_cast<uint16_t>(~(*REG_KEYINPUT)) & 0x03FF;
+enum Scene{TITLE,FOREST};
+static int px=110,py=105,hp=5,xp=0,shards=0,slimeHp=3,slimeX=183,slimeY=91;
+static bool echo=false,dialogue=false,stoneFound=false,guideTalked=false,slimeAlive=true;
+static int dialogPage=0,attackFlash=0,echoTicks=0;
+static Scene scene=TITLE;
+
+static void hud(){
+ rect(0,0,240,17,C(2,5,7)); text(5,5,"AREN",C(27,27,22));
+ for(int i=0;i<5;i++)rect(42+i*7,5,5,6,i<hp?C(29,5,6):C(9,8,8));
+ text(91,5,"ECHO",echo?C(27,24,8):C(12,14,15));
+ rect(124,5,35,6,C(4,10,10));rect(125,6,xp>0?clampi(xp,0,33):1,4,C(8,22,19));
+ text(171,5,"CRYSTAL",C(18,23,29));text(222,5,shards? "1":"0",C(30,25,8));
 }
-
-static void wait_vblank()
-{
-    while(*REG_VCOUNT >= 160) {}
-    while(*REG_VCOUNT < 160) {}
+static void tree(int x,int y){rect(x,y+8,5,12,C(12,8,5));rect(x-5,y,15,13,C(3,12,7));rect(x-2,y-4,9,9,C(5,19,10));}
+static void player(){
+ rect(px+2,py,8,4,C(18,12,7));rect(px,py+4,12,9,C(8,15,27));rect(px+2,py+5,8,5,C(25,19,12));rect(px+1,py+13,4,3,C(12,8,6));rect(px+7,py+13,4,3,C(12,8,6));
 }
-
-static void clear(uint16_t color)
-{
-    for(int i = 0; i < SCREEN_W * SCREEN_H; ++i)
-        VRAM[i] = color;
+static void drawForest(){
+ clear(C(5,15,9));rect(0,17,240,143,C(7,20,11));
+ // distant canopy and layered ground
+ for(int i=0;i<11;i++){tree(8+i*23,24);tree(8+i*23,126);}
+ rect(0,77,240,23,C(16,18,16));rect(34,50,24,48,C(16,18,16));rect(151,91,34,39,C(16,18,16));
+ for(int i=0;i<12;i++)rect(8+i*19,84+(i%3)*3,7,2,C(22,22,18));
+ // ancient memory shrine
+ rect(68,45,22,22,C(12,12,15));rect(73,40,12,5,C(18,18,19));rect(75,49,8,12,echo?C(29,26,10):C(17,17,18));
+ if(echo){rect(62,38,34,2,C(24,22,8));rect(62,70,34,2,C(24,22,8));rect(62,40,2,30,C(24,22,8));rect(94,40,2,30,C(24,22,8));}
+ // guide NPC
+ rect(168,76,11,14,C(17,10,7));rect(170,72,7,6,C(25,18,12));rect(170,83,7,5,C(8,18,25));
+ // slime enemy
+ if(slimeAlive){rect(slimeX,slimeY+5,14,9,C(4,20,14));rect(slimeX+2,slimeY+2,10,7,C(7,28,18));pixel(slimeX+4,slimeY+5,C(31,31,28));pixel(slimeX+10,slimeY+5,C(31,31,28));}
+ // echo bridge marker / memory motes
+ if(echo){rect(112,68,17,3,C(21,22,11));rect(119,63,3,13,C(25,24,12));pixel(112,62,C(30,29,15));pixel(132,74,C(30,29,15));}
+ player();hud();
+ if(dialogue){
+  rect(7,111,226,44,C(2,5,11));rect(9,113,222,40,C(12,15,19));
+  if(dialogPage==0){text(15,119,"ELDER ROWAN",C(29,25,13));text(15,132,"THE FOREST REMEMBERS",C(25,26,24));text(15,143,"PRESS A",C(18,24,28));}
+  else if(dialogPage==1){text(15,119,"FIND THE OLD SHRINE",C(29,25,13));text(15,132,"AND AWAKEN ITS ECHO",C(25,26,24));text(15,143,"PRESS A",C(18,24,28));}
+  else {text(15,119,"THE KINGDOM IS FADING",C(29,25,13));text(15,132,"TRUST WHAT YOU REMEMBER",C(25,26,24));text(15,143,"PRESS A",C(18,24,28));}
+ }else{
+  if(dist2(px,py,173,82)<34*34||dist2(px,py,79,55)<30*30){rect(72,143,96,12,C(2,5,10));text(81,146,"A INTERACT",C(25,25,21));}
+  else {rect(4,145,94,10,C(2,7,8));text(8,147,"R ATTACK",C(18,21,19));}
+ }
 }
-
-static void rect(int x, int y, int w, int h, uint16_t color)
-{
-    if(x < 0) { w += x; x = 0; }
-    if(y < 0) { h += y; y = 0; }
-    if(x + w > SCREEN_W) w = SCREEN_W - x;
-    if(y + h > SCREEN_H) h = SCREEN_H - y;
-    if(w <= 0 || h <= 0) return;
-
-    for(int py = y; py < y + h; ++py)
-    {
-        volatile uint16_t* row = VRAM + py * SCREEN_W + x;
-        for(int px = 0; px < w; ++px) row[px] = color;
-    }
+static void drawTitle(){
+ clear(C(2,6,14));rect(18,23,204,2,C(9,20,24));text(24,39,"ECHOES OF THE",C(25,26,22),2);text(24,57,"LOST WORLD",C(26,23,12),2);
+ text(46,82,"THE LAST MEMORY",C(17,23,27));for(int i=0;i<7;i++){int x=39+i*24;rect(x,103,9,15,C(8+i*2,17,8+i*2));rect(x+2,99,5,4,C(22,22,16));}
+ text(54,132,"PRESS START",C(28,27,19));text(68,145,"A NEW MEMORY",C(13,18,20));
 }
-
-static void draw_title()
-{
-    clear(rgb(3, 7, 16));
-    rect(18, 24, 204, 4, rgb(7, 20, 24));
-    rect(28, 42, 184, 50, rgb(4, 13, 22));
-    rect(35, 49, 170, 2, rgb(13, 25, 28));
-    // Seven memory crystals.
-    const uint16_t colors[7] = {
-        rgb(8, 25, 12), rgb(28, 18, 5), rgb(8, 20, 30),
-        rgb(25, 8, 18), rgb(12, 12, 30), rgb(25, 25, 8), rgb(22, 12, 25)
-    };
-    for(int i = 0; i < 7; ++i)
-    {
-        int x = 48 + i * 24;
-        rect(x + 3, 58, 8, 16, colors[i]);
-        rect(x + 5, 54, 4, 4, rgb(27, 27, 27));
-        rect(x + 5, 74, 4, 3, rgb(18, 18, 18));
-    }
-    rect(36, 105, 168, 2, rgb(10, 18, 24));
-    rect(55, 121, 130, 5, rgb(12, 23, 17));
-    rect(78, 135, 84, 3, rgb(8, 15, 18));
-    rect(95, 143, 50, 2, rgb(18, 24, 20));
-}
-
-static void draw_world(int player_x, int player_y, bool echo, bool show_hint)
-{
-    // Forest floor and layered clearings.
-    clear(rgb(5, 16, 10));
-    rect(0, 0, 240, 18, rgb(4, 12, 9));
-    rect(0, 142, 240, 18, rgb(4, 12, 9));
-    rect(12, 20, 216, 118, rgb(7, 21, 12));
-    rect(20, 28, 200, 102, rgb(8, 24, 14));
-
-    // Winding stone path.
-    rect(0, 72, 240, 24, rgb(17, 19, 17));
-    rect(34, 48, 30, 52, rgb(17, 19, 17));
-    rect(150, 84, 38, 48, rgb(17, 19, 17));
-    rect(54, 50, 18, 18, rgb(17, 19, 17));
-
-    // Trees and shrubs.
-    for(int i = 0; i < 10; ++i)
-    {
-        int x = 10 + i * 23;
-        if(x > 225) x = 225;
-        rect(x, 24, 11, 15, rgb(3, 10, 7));
-        rect(x + 2, 21, 7, 12, rgb(8, 25, 12));
-        rect(x + 4, 34, 3, 7, rgb(12, 8, 5));
-        rect(x, 112, 12, 16, rgb(3, 10, 7));
-        rect(x + 2, 109, 8, 13, rgb(7, 23, 11));
-    }
-
-    // Ancient memory stone. Echo reveals its glow.
-    rect(72, 43, 12, 12, rgb(13, 13, 17));
-    rect(75, 39, 6, 5, echo ? rgb(28, 27, 12) : rgb(16, 17, 19));
-    if(echo)
-    {
-        rect(68, 38, 20, 2, rgb(24, 23, 10));
-        rect(68, 57, 20, 2, rgb(24, 23, 10));
-        rect(68, 40, 2, 17, rgb(24, 23, 10));
-        rect(86, 40, 2, 17, rgb(24, 23, 10));
-    }
-
-    // Eldoria guide NPC.
-    rect(169, 76, 10, 13, rgb(20, 11, 7));
-    rect(171, 73, 6, 5, rgb(25, 19, 13));
-    rect(171, 82, 6, 5, rgb(8, 17, 25));
-
-    // Player: simple readable placeholder sprite.
-    rect(player_x + 2, player_y, 8, 4, rgb(17, 12, 8));
-    rect(player_x, player_y + 4, 12, 9, rgb(8, 16, 27));
-    rect(player_x + 2, player_y + 5, 8, 5, rgb(23, 19, 13));
-    rect(player_x + 1, player_y + 13, 4, 3, rgb(12, 9, 7));
-    rect(player_x + 7, player_y + 13, 4, 3, rgb(12, 9, 7));
-
-    // Compact HUD and interaction indicator.
-    rect(4, 4, 66, 9, rgb(2, 8, 8));
-    rect(7, 7, 42, 3, rgb(19, 5, 5));
-    rect(7, 7, 34, 3, rgb(8, 24, 12));
-    rect(184, 4, 52, 9, rgb(2, 8, 8));
-    rect(188, 7, echo ? 34 : 20, 3, echo ? rgb(24, 22, 8) : rgb(10, 17, 20));
-
-    if(show_hint)
-    {
-        rect(26, 145, 188, 10, rgb(2, 7, 12));
-        rect(32, 148, 176, 2, rgb(17, 22, 18));
-        rect(42, 152, 156, 1, rgb(9, 15, 20));
-    }
-}
-
-int main()
-{
-    *REG_DISPCNT = MODE3_BG2;
-
-    bool started = false;
-    bool echo = false;
-    bool show_hint = false;
-    int player_x = 112;
-    int player_y = 94;
-    uint16_t previous = 0;
-
-    draw_title();
-
-    while(true)
-    {
-        wait_vblank();
-        uint16_t current = keys();
-        uint16_t pressed = current & static_cast<uint16_t>(~previous);
-        previous = current;
-
-        if(! started)
-        {
-            if(pressed & (KEY_A | KEY_START))
-            {
-                started = true;
-                draw_world(player_x, player_y, echo, show_hint);
-            }
-            continue;
-        }
-
-        int next_x = player_x;
-        int next_y = player_y;
-        if(current & KEY_LEFT) next_x -= 2;
-        if(current & KEY_RIGHT) next_x += 2;
-        if(current & KEY_UP) next_y -= 2;
-        if(current & KEY_DOWN) next_y += 2;
-
-        if(next_x < 2) next_x = 2;
-        if(next_x > 226) next_x = 226;
-        if(next_y < 18) next_y = 18;
-        if(next_y > 124) next_y = 124;
-
-        // Keep the first prototype's large tree trunks and pond edge solid.
-        bool blocked = (next_x < 22 && next_y < 62) ||
-                       (next_x > 196 && next_y < 55) ||
-                       (next_x < 18 && next_y > 105);
-        if(! blocked)
-        {
-            player_x = next_x;
-            player_y = next_y;
-        }
-
-        if(pressed & KEY_B) echo = ! echo;
-        if(pressed & KEY_A) show_hint = ! show_hint;
-        if(pressed & KEY_START)
-        {
-            started = false;
-            draw_title();
-            continue;
-        }
-
-        draw_world(player_x, player_y, echo, show_hint);
-    }
+int main(){
+ *DISPCNT=MODE3;drawTitle();uint16_t prev=0;int frame=0;
+ while(true){
+  wait_vblank();uint16_t k=keys(),p=k&static_cast<uint16_t>(~prev);prev=k;frame++;
+  if(scene==TITLE){if(p&(START|A)){scene=FOREST;drawForest();}continue;}
+  if(dialogue){if(p&A){dialogPage++;if(dialogPage>2){dialogue=false;guideTalked=true;}}drawForest();continue;}
+  int nx=px,ny=py;if(k&LEFT)nx-=2;if(k&RIGHT)nx+=2;if(k&UP)ny-=2;if(k&DOWN)ny+=2;
+  nx=clampi(nx,3,225);ny=clampi(ny,19,126);
+  bool blocked=(nx<23&&ny<62)||(nx>198&&ny<55)||(nx<18&&ny>108);
+  if(!blocked){px=nx;py=ny;}
+  if(p&B){echo=!echo;echoTicks=90;}
+  if(echoTicks>0)echoTicks--;else if(echo)echo=false;
+  if(p&A){
+   if(dist2(px,py,173,82)<34*34){dialogue=true;dialogPage=0;}
+   else if(dist2(px,py,79,55)<30*30){if(!stoneFound){stoneFound=true;shards=1;xp+=10;}echo=true;echoTicks=120;}
+  }
+  if((k&R)&&slimeAlive&&dist2(px,py,slimeX,slimeY)<38*38&&frame%12==0){slimeHp--;attackFlash=4;if(slimeHp<=0){slimeAlive=false;xp+=25;}}
+  if(slimeAlive&&frame%45==0){if(slimeX>px)slimeX--;else slimeX++;if(slimeY>py)slimeY--;else slimeY++;}
+  if(slimeAlive&&dist2(px,py,slimeX,slimeY)<17*17&&frame%50==0){if(hp>0)hp--;}
+  if(hp==0){hp=5;px=110;py=105;slimeHp=3;slimeAlive=true;}
+  if(p&START){scene=TITLE;drawTitle();continue;}
+  drawForest();
+ }
 }
